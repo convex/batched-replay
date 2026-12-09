@@ -59,7 +59,8 @@ streams: defineTable({
   .index("by_room", ["room", "stream"])
   .index("by_room_lastEnd", ["room", "lastEnd"]),
 
-rooms: defineTable({ room: v.string(), epoch: v.number() })  // bumped by clear
+rooms: defineTable({ room: v.string(), epoch: v.number(),  // epoch bumped by clear
+  clearedAt: v.optional(v.number()) })  // when the whole room was last cleared
   .index("by_room", ["room"]),
 ```
 
@@ -260,10 +261,10 @@ same example app.
 
 ## Tests
 
-- Component (convex-test): `seq` increments; `start/end` clamping and the 1 s
-  re-anchor; validation errors; `latest` ordering and `count`; `streams` touch
-  throttling (no patch within 5 s); `history` order and paging without skipping
-  equal `start`s; `expiresAt` cleanup and `clear` in chunks.
+- Component (convex-test): `seq` increments; `start/end` clamping and the
+  catch-up squeeze past 1 s; validation errors; `latest` ordering and `count`;
+  `streams` touch throttling (no patch within 5 s); `history` order and paging
+  without skipping equal `start`s; `expiresAt` cleanup and `clear` in chunks.
 - Sender (fake timers): windows, single-flight, failure retry, `sampleMs`
   thinning keeps trailing samples and never drops discrete events.
 - Player (injected clock): placement in server time, ordered `onSample`, dedupe
