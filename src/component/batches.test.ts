@@ -99,21 +99,26 @@ describe("batches.append", () => {
     expect(second.end).toBe(T0 + 250);
   });
 
-  test("re-anchors when clamping would push start more than 1s ahead", async () => {
+  test("plays up to 2x fast instead of falling more than 1s behind", async () => {
     const t = initConvexTest();
     // Five batches at the same instant each get clamped 250 ms further ahead.
-    const starts = [];
-    for (let i = 0; i < 6; i++) starts.push((await append(t)).start);
-    expect(starts).toEqual([
-      T0 - 250,
-      T0,
-      T0 + 250,
-      T0 + 500,
-      T0 + 750,
-      // Clamping would make this T0 + 1000, which is 1250 ms ahead of
-      // now - duration, so it re-anchors instead.
-      T0 - 250,
+    const placed = [];
+    for (let i = 0; i < 6; i++) {
+      const { start, end } = await append(t);
+      placed.push([start - T0, end - T0]);
+    }
+    expect(placed).toEqual([
+      [-250, 0],
+      [0, 250],
+      [250, 500],
+      [500, 750],
+      [750, 1000],
+      // 1,250 ms behind now - duration: it still follows on (never earlier
+      // than the last batch), squeezed into half its length.
+      [1000, 1125],
     ]);
+    const [last] = await t.query(api.batches.latest, { room: "r", stream: "a" });
+    expect(last.samples.map((s) => s.t)).toEqual([0, 125]);
   });
 
   test("rejects bad input", async () => {

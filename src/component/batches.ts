@@ -43,16 +43,23 @@ export const append = mutation({
       .order("desc")
       .first();
 
-    // A stream's timeline never overlaps or goes backwards, which absorbs
-    // network jitter. A one-off latency spike re-anchors instead of pushing
-    // the stream into the future for good.
+    // A stream's timeline never overlaps or goes backwards, so every reader
+    // sees its batches in seq order. Small jitter just shifts the batch
+    // later. After a latency spike (one batch stamped late, the next one
+    // collected meanwhile), shifting would leave the stream behind for good,
+    // so the batch is played up to 2x fast instead until it catches up.
     const idealStart = now - args.duration;
-    let start = idealStart;
-    if (prev && start < prev.end) {
-      start = prev.end;
-      if (start > idealStart + MAX_CLAMP_MS) start = idealStart;
+    const start = prev ? Math.max(idealStart, prev.end) : idealStart;
+    let length = args.duration;
+    if (start > idealStart + MAX_CLAMP_MS) {
+      length = Math.max(args.duration / 2, now - start);
     }
-    const end = start + args.duration;
+    const end = start + length;
+    const scale = args.duration === 0 ? 1 : length / args.duration;
+    const placed =
+      scale === 1
+        ? args.samples
+        : args.samples.map((s) => ({ t: s.t * scale, v: s.v }));
 
     // Someone cleared the room while these were still in the sender's buffer:
     // keep only what was captured after the clear. Times never go down, so
@@ -62,9 +69,9 @@ export const append = mutation({
       .withIndex("by_room", (q) => q.eq("room", args.room))
       .unique();
     const clearedAt = roomDoc?.clearedAt ?? -Infinity;
-    const dropped = args.samples.findIndex((s) => start + s.t >= clearedAt);
+    const dropped = placed.findIndex((s) => start + s.t >= clearedAt);
     if (dropped === -1) return null;
-    const samples = args.samples.slice(dropped);
+    const samples = placed.slice(dropped);
 
     const seq = prev ? prev.seq + 1 : 0;
     const expiresAt =

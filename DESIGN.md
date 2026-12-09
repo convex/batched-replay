@@ -84,9 +84,13 @@ Modules named after what they deal with: `batches.ts`, `streams.ts`, plus
   - `start = now - duration`. If a previous batch exists and `start < prev.end`,
     clamp `start = prev.end` so a stream's timeline never overlaps or goes
     backwards (this absorbs network jitter). If clamping would put `start` more
-    than 1,000 ms after `now - duration`, re-anchor to `now - duration` instead
-    (a one-off latency spike shouldn't push the stream into the future forever).
-    `end = start + duration`.
+    than 1,000 ms after `now - duration`, the batch still starts at `prev.end`
+    but is squeezed to `max(duration / 2, now - start)`, its sample times scaled
+    to match, so the stream plays up to 2x fast until it catches up (a one-off
+    latency spike shouldn't push the stream behind forever). Otherwise
+    `end = start + duration`. (Until 2026-12-08 it re-anchored to
+    `now - duration`, which put the batch before the one ahead of it: replays
+    then dropped or reordered that stretch.)
   - `seq = prev ? prev.seq + 1 : 0`.
     `expiresAt = retentionMs === undefined ? undefined : end + retentionMs`.
   - Upsert the `streams` doc: insert on first batch, otherwise patch `lastEnd`

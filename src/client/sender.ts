@@ -95,6 +95,7 @@ export class Sender<V> {
     if (!this.trailing) return;
     this.buffer.push(this.trailing);
     this.trailing = null;
+    if (this.buffer.length > MAX_BUFFERED) this.buffer.shift();
   }
 
   private windowStart() {
