@@ -18,6 +18,7 @@ import {
   batchValidatorFor,
   cursorValidator,
   historyPageValidatorFor,
+  placeSamples,
   streamListValidator,
 } from "../component/shared.js";
 import type { Sample } from "./sender.js";
@@ -222,7 +223,12 @@ export function exposeApi<
         // Same transaction: if onAppend throws, the batch isn't stored.
         if (result && options.onAppend) {
           type V = Infer<Value>;
-          const stored = args.samples.slice(result.dropped) as Sample<V>[];
+          const stored = placeSamples(
+            args.samples,
+            args.duration,
+            result.start,
+            result.end,
+          ).slice(result.dropped) as Sample<V>[];
           await options.onAppend(appCtx, {
             room: args.room,
             stream,

@@ -20,6 +20,21 @@ export function clampCount(
   return Math.min(Math.max(Math.floor(value), 1), max);
 }
 
+// A batch squeezed to catch up (see append) has its sample times scaled to
+// fit `start` to `end`. Worked out from the stored `start` and `end`, so the
+// client's `onAppend` gets the same times the component stored.
+export function placeSamples<S extends { t: number }>(
+  samples: S[],
+  duration: number,
+  start: number,
+  end: number,
+): S[] {
+  const length = end - start;
+  if (duration === 0 || length === duration) return samples;
+  const scale = length / duration;
+  return samples.map((s) => ({ ...s, t: s.t * scale }));
+}
+
 // A batch can be as big as a document (1 MiB), and a transaction may read
 // 16 MiB, so a row count alone can't keep big batches under the limit. Reads
 // (history, latest), clear and the expiry cron also stop once less than this

@@ -11,6 +11,7 @@ import {
   cursorValidator,
   historyPageValidator,
   nearReadLimit,
+  placeSamples,
 } from "./shared.js";
 
 export const append = mutation({
@@ -55,11 +56,6 @@ export const append = mutation({
       length = Math.max(args.duration / 2, now - start);
     }
     const end = start + length;
-    const scale = args.duration === 0 ? 1 : length / args.duration;
-    const placed =
-      scale === 1
-        ? args.samples
-        : args.samples.map((s) => ({ t: s.t * scale, v: s.v }));
 
     // Someone cleared the room while these were still in the sender's buffer:
     // keep only what was captured after the clear. Times never go down, so
@@ -69,9 +65,13 @@ export const append = mutation({
       .withIndex("by_room", (q) => q.eq("room", args.room))
       .unique();
     const clearedAt = roomDoc?.clearedAt ?? -Infinity;
-    const dropped = placed.findIndex((s) => start + s.t >= clearedAt);
+    const dropped = args.samples.findIndex(
+      (s) => idealStart + s.t >= clearedAt,
+    );
     if (dropped === -1) return null;
-    const samples = placed.slice(dropped);
+    const samples = placeSamples(args.samples, args.duration, start, end).slice(
+      dropped,
+    );
 
     const seq = prev ? prev.seq + 1 : 0;
     const expiresAt =

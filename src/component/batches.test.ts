@@ -72,6 +72,24 @@ describe("batches.append", () => {
     ).toBeNull();
   });
 
+  test("drops by capture time when a batch is shifted later", async () => {
+    const t = initConvexTest();
+    vi.setSystemTime(T0 + 1_000);
+    await t.mutation(api.streams.clear, { room: "r" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    vi.setSystemTime(T0 + 1_010);
+    await append(t, { duration: 10 }); // timeline ends at T0 + 1010
+    // Captured T0 + 820 to T0 + 1020, but placed after the batch above.
+    vi.setSystemTime(T0 + 1_020);
+    const kept = await t.mutation(api.batches.append, {
+      room: "r",
+      stream: "a",
+      samples: [sample(0), sample(50), sample(150), sample(200)],
+      duration: 200,
+    });
+    expect(kept).toMatchObject({ start: T0 + 1_010, dropped: 3 });
+  });
+
   test("seq increments per stream", async () => {
     const t = initConvexTest();
     expect((await append(t)).seq).toBe(0);
@@ -117,8 +135,11 @@ describe("batches.append", () => {
       // than the last batch), squeezed into half its length.
       [1000, 1125],
     ]);
-    const [last] = await t.query(api.batches.latest, { room: "r", stream: "a" });
-    expect(last.samples.map((s) => s.t)).toEqual([0, 125]);
+    const [last] = await t.query(api.batches.latest, {
+      room: "r",
+      stream: "a",
+    });
+    expect(last.samples).toEqual([sample(0), { t: 125, v: { x: 250 } }]);
   });
 
   test("rejects bad input", async () => {

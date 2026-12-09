@@ -42,7 +42,7 @@ batches: defineTable({
   stream: v.string(),
   seq: v.number(),                 // per stream, 0, 1, 2...
   start: v.number(),               // server ms, timeline start of this batch
-  end: v.number(),                 // server ms, start + duration
+  end: v.number(),                 // server ms, start + duration (less if squeezed)
   samples: v.array(v.object({ t: v.number(), v: v.any() })),
   expiresAt: v.optional(v.number()), // undefined = keep forever
 })
@@ -91,6 +91,10 @@ Modules named after what they deal with: `batches.ts`, `streams.ts`, plus
     `end = start + duration`. (Until 2026-12-08 it re-anchored to
     `now - duration`, which put the batch before the one ahead of it: replays
     then dropped or reordered that stretch.)
+  - Drop the leading samples captured before the room's `clearedAt`, judged by
+    capture time (`now - duration + t`), not where the batch was placed. A batch
+    shifted later still loses what was drawn before the clear. `onAppend` gets
+    the stored samples, squeezed times included.
   - `seq = prev ? prev.seq + 1 : 0`.
     `expiresAt = retentionMs === undefined ? undefined : end + retentionMs`.
   - Upsert the `streams` doc: insert on first batch, otherwise patch `lastEnd`
