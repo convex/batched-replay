@@ -35,9 +35,11 @@
  * and a live viewer whose updates come late, are skipped or come twice: each
  * stream's values reach onSample in push order in all three players
  * (README.md:215 "fires for every sample, in order"; player.ts and
- * history.ts "in time order"); a fromStart replay plays every stored batch's
- * samples exactly once (README.md:225 "Replay the whole stored history ...
- * nothing twice"); the live player plays every batch from the first one it
+ * history.ts "in time order"); a fromStart replay and a HistoryPlayer
+ * timelapse each play every stored batch's samples exactly once (README.md:225
+ * "Replay the whole stored history ... nothing twice"); when the Sender drops
+ * nothing on purpose, every pushed value is stored exactly once, in push
+ * order (README.md "A failed send keeps its samples and retries"); the live player plays every batch from the first one it
  * played to the newest one it was given exactly once (DESIGN.md "Gaps are
  * filled by seq"); `append` accepts every batch the Sender sends
  * (sender.ts:19 "a long outage can't build a batch it would reject"); paging
@@ -59,7 +61,8 @@
  * Limits: one room, no clears, no snapshots and no reconnects. The live
  * player's gap wait (2 s) is never exceeded, so the oracle does not judge
  * which batches it may skip after a long gap. Values the Sender drops on
- * purpose (over a minute old, or past its 2,000 cap) are not judged: the
+ * purpose (thinned by sampleMs, over a minute old, or past its 2,000 cap)
+ * are not judged: the nothing-lost law skips those histories, and the other
  * laws compare readers with what was stored.
  */
 
@@ -346,7 +349,9 @@ async function drive(h: History, observe: (c: string, v: unknown) => void) {
     const load = (after: Cursor | undefined) =>
       t.query(api.batches.history, { room: ROOM, after, limit: h.pageLimit });
     const paged: string[] = [];
-    for (let after: Cursor | undefined, guard = 0; guard < 10_000; guard++) {
+    for (let after: Cursor | undefined, guard = 0; ; guard++) {
+      if (guard === 10_000)
+        throw new Error("driver bound: history paging did not end");
       const page = await load(after);
       paged.push(...page.batches.map((b) => b._id as string));
       if (page.next === null) break;
@@ -431,6 +436,12 @@ function sameOnce(got: number[], want: number[]): string | null {
 
 // ── Reach ──────────────────────────────────────────────────────────────────
 
+// Nothing thinned and the buffer never full: the Sender should drop nothing.
+// (A full buffer always shows as a 2,000-sample send.)
+function keepsEverything(h: History, sends: SendRecord[]) {
+  return h.sampleMs === 0 && !sends.some((s) => s.size >= 2000);
+}
+
 function reached(h: History, trace: ReadonlyArray<Observation>): string[] {
   const r: string[] = [];
   const stored = read<Stored[]>(trace, "stored") ?? [];
@@ -448,6 +459,7 @@ function reached(h: History, trace: ReadonlyArray<Observation>): string[] {
       r.push("slow-upload-spike");
   });
   if (sends.some((s) => s.size >= 2000)) r.push("full-buffer-send");
+  if (keepsEverything(h, sends)) r.push("keeps-everything");
   if (sends.some((s) => s.verdict === "offline")) r.push("retry-after-outage");
   if ((read<number>(trace, "fetches") ?? 0) > 0) r.push("gap-filled");
   const ingests = read<Ingest[]>(trace, "ingests") ?? [];
@@ -471,8 +483,13 @@ function reached(h: History, trace: ReadonlyArray<Observation>): string[] {
 const SPIKE = {
   name: "one 1.5 s upload spike",
   enters: ["slow-upload-spike"],
+  // Pushing goes on for 10 s, well past the spike, so several batches follow
+  // the squeezed one while the stream catches up.
   build: (): History =>
-    steady({ ups: [60, 60, 60, 60, 60, 1500, 60, 60, 60, 60, 60, 60] }),
+    steady({
+      streams: [{ intervalMs: 40, count: 250, startAt: 0 }],
+      ups: [60, 60, 60, 60, 60, 1500, 60, 60, 60, 60, 60, 60],
+    }),
 };
 const OUTAGE = {
   name: "40 s offline at 120 Hz with thinning",
@@ -500,7 +517,7 @@ const ROUGH_UPDATES = {
 };
 const SHORT_OUTAGE = {
   name: "2 s offline",
-  enters: ["retry-after-outage"],
+  enters: ["retry-after-outage", "keeps-everything"],
   build: (): History => steady({ outage: { from: 500, ms: 2_000 } }),
 };
 const LOCKSTEP = {
@@ -542,6 +559,7 @@ const generated = (wanted: string[], constructed: (typeof SPIKE)[]) => {
       "duplicate-update",
       "shared-start",
       "several-pages",
+      "keeps-everything",
     ].filter((s) => !states.includes(s)),
   };
 };
@@ -614,9 +632,9 @@ oracleProperty({
   owns: OWNS,
   law: {
     statement:
-      "For every history, a fromStart replay (Player.loadHistory over the room's history) plays every stored batch's samples exactly once.",
+      "For every history, a fromStart replay (Player.loadHistory over the room's history) and a HistoryPlayer timelapse each play every stored batch's samples exactly once.",
     authority:
-      'README.md:225 ("Replay the whole stored history through onSample first, instantly and in order, then carry on live with no gap and nothing twice"). Approved by Mike Cann (GitHub mikecann), 2026-12-08.',
+      'README.md:225 ("Replay the whole stored history through onSample first, instantly and in order, then carry on live with no gap and nothing twice"); src/client/history.ts ("Fired once per sample as the position passes it"). Approved by Mike Cann (GitHub mikecann), 2026-12-08; HistoryPlayer added 2026-12-09.',
     limits:
       "The replay runs once, after every send; history loading while live batches arrive is not varied.",
   },
@@ -629,13 +647,15 @@ oracleProperty({
   driver: drive,
   check: (_h, trace, e): Verdict => {
     const stored = read<Stored[]>(trace, "stored");
-    const played = read<Played[]>(trace, "fromStart");
-    for (const { key } of e.streams) {
-      const want = stored
-        .filter((s) => s.stream === key)
-        .flatMap((s) => s.values);
-      const diff = sameOnce(valuesOf(played, key), want);
-      if (diff) return violation(`fromStart ${key}`, diff, FULL);
+    for (const reader of ["fromStart", "timelapse"] as const) {
+      const played = read<Played[]>(trace, reader);
+      for (const { key } of e.streams) {
+        const want = stored
+          .filter((s) => s.stream === key)
+          .flatMap((s) => s.values);
+        const diff = sameOnce(valuesOf(played, key), want);
+        if (diff) return violation(`${reader} ${key}`, diff, FULL);
+      }
     }
     return pass;
   },
@@ -649,6 +669,15 @@ oracleProperty({
           o.checkpoint === "fromStart"
             ? { ...o, value: (o.value as Played[]).slice(1) }
             : o,
+        ),
+    },
+    {
+      name: "rejects a timelapse that plays nothing",
+      law: FULL,
+      history: { constructed: LOCKSTEP.name },
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "timelapse" ? { ...o, value: [] } : o,
         ),
     },
   ],
@@ -858,6 +887,63 @@ oracleProperty({
           const live = (o.value as LivePlayed[]).map((p) => ({ ...p }));
           live[0].time = (live[0].playhead ?? 0) + 1;
           return { ...o, value: live };
+        }),
+    },
+  ],
+  timeout: TIMEOUT,
+});
+
+// ── L7: nothing pushed goes missing before it's stored ─────────────────────
+
+const KEPT = "nothing lost";
+
+oracleProperty({
+  id: "batched-replay.nothing-lost",
+  owns: OWNS,
+  law: {
+    statement:
+      "For every history where the Sender drops nothing on purpose (no sampleMs thinning, its buffer never full), the stored batches hold every pushed value exactly once, in push order.",
+    authority:
+      'README.md "Send" ("A failed send keeps its samples and retries after flushMs, doubling up to 5 s"); src/client/sender.ts ("samples from a failed send are retried with the next"). Approved by Mike Cann (GitHub mikecann), 2026-12-09.',
+    limits:
+      "Histories with thinning or a full buffer pass without a judgement. Outages stay under 45 s, so the one-minute age cut never applies.",
+  },
+  histories: generated(
+    ["keeps-everything", "retry-after-outage"],
+    [SHORT_OUTAGE, SPIKE],
+  ),
+  model,
+  reached,
+  driver: drive,
+  check: (h, trace, e): Verdict => {
+    if (!keepsEverything(h, read<SendRecord[]>(trace, "sends"))) return pass;
+    const stored = read<Stored[]>(trace, "stored");
+    for (const { key, pushed } of e.streams) {
+      const got = stored
+        .filter((s) => s.stream === key)
+        .flatMap((s) => s.values);
+      const want = Array.from({ length: pushed }, (_, i) => i);
+      const i = want.findIndex((v, j) => got[j] !== v);
+      if (i !== -1 || got.length !== want.length)
+        return violation(
+          `stored ${key}`,
+          `${got.length} of ${pushed} values stored; first difference at index ${i === -1 ? want.length : i} (got ${got[i === -1 ? want.length : i]})`,
+          KEPT,
+        );
+    }
+    return pass;
+  },
+  calibrations: [
+    {
+      name: "rejects a stored stream missing one value",
+      law: KEPT,
+      history: { constructed: SHORT_OUTAGE.name },
+      corrupt: (trace) =>
+        trace.map((o) => {
+          if (o.checkpoint !== "stored") return o;
+          const stored = (o.value as Stored[]).map((s) => ({ ...s }));
+          stored[0] = { ...stored[0], values: stored[0].values.slice(1) };
+          return { ...o, value: stored };
         }),
     },
   ],

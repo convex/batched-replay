@@ -62,6 +62,23 @@ export type AppendedBatch<V> = {
 };
 
 /**
+ * The samples `append` stored, with the times it stored them at (one's server
+ * time is `result.start + t`). They differ from what you sent when a batch
+ * was squeezed to catch up after a slow upload, or cut short by a clear.
+ */
+export function getStoredSamples<V>(
+  args: { samples: Sample<V>[]; duration: number },
+  result: NonNullable<AppendResult>,
+): Sample<V>[] {
+  return placeSamples(
+    args.samples,
+    args.duration,
+    result.start,
+    result.end,
+  ).slice(result.dropped);
+}
+
+/**
  * Use from your own queries and mutations. `V` is the shape of one sample's
  * value, e.g. `new BatchedReplay<{ x: number; y: number }>(components.batchedReplay)`.
  */
@@ -73,7 +90,7 @@ export class BatchedReplay<V = unknown> {
 
   /**
    * Stores a batch. There's no `onAppend` here: do your mirroring on the
-   * next line, in the same mutation.
+   * next line, in the same mutation, with `getStoredSamples(args, result)`.
    */
   append(
     ctx: MutationCtx,
@@ -223,12 +240,10 @@ export function exposeApi<
         // Same transaction: if onAppend throws, the batch isn't stored.
         if (result && options.onAppend) {
           type V = Infer<Value>;
-          const stored = placeSamples(
-            args.samples,
-            args.duration,
-            result.start,
-            result.end,
-          ).slice(result.dropped) as Sample<V>[];
+          const stored = getStoredSamples(
+            args as { samples: Sample<V>[]; duration: number },
+            result,
+          );
           await options.onAppend(appCtx, {
             room: args.room,
             stream,

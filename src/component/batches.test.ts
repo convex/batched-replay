@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ConvexError } from "convex/values";
 import { api } from "./_generated/api.js";
 import { initConvexTest } from "./setup.test.js";
+import { placeSamples } from "./shared.js";
 
 const T0 = 1_000_000;
 const sample = (t: number) => ({ t, v: { x: t } });
@@ -88,6 +89,29 @@ describe("batches.append", () => {
       duration: 200,
     });
     expect(kept).toMatchObject({ start: T0 + 1_010, dropped: 3 });
+  });
+
+  test("stores an unsqueezed batch's sample times as sent", async () => {
+    const t = initConvexTest();
+    // performance.now() durations aren't whole numbers, and end - start
+    // rounds at server-ms sizes.
+    vi.setSystemTime(1_765_000_000_000);
+    const samples = [
+      { t: 0, v: 0 },
+      { t: 100.3, v: 1 },
+      { t: 250.1, v: 2 },
+    ];
+    await t.mutation(api.batches.append, {
+      room: "r",
+      stream: "a",
+      samples,
+      duration: 250.1,
+    });
+    const [batch] = await t.query(api.batches.latest, {
+      room: "r",
+      stream: "a",
+    });
+    expect(batch.samples).toEqual(samples);
   });
 
   test("seq increments per stream", async () => {
@@ -293,5 +317,13 @@ describe("batches.latest", () => {
       stream: "b",
     });
     expect(batches.map((b) => b.stream)).toEqual(["b"]);
+  });
+});
+
+describe("placeSamples", () => {
+  test("a squeezed batch's last sample never lands past its end", () => {
+    // 4088 / 7680 rounds up, so 7680 * scale would be a hair over 4088.
+    const [last] = placeSamples([{ t: 7680, v: 0 }], 7680, 0, 4088);
+    expect(last.t).toBeLessThanOrEqual(4088);
   });
 });
