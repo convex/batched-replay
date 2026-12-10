@@ -61,6 +61,20 @@ describe("Sender", () => {
     sender.dispose();
   });
 
+  test("a clock that steps back before the send still builds a valid batch", async () => {
+    const batches: Batch[] = [];
+    let now = 1_000;
+    const sender = new Sender<number>({
+      send: async (batch) => void batches.push(batch),
+      now: () => now,
+    });
+    sender.push(1);
+    now = 900; // stepped back between the push and the send
+    await sender.flush();
+    expect(batches).toEqual([{ samples: [{ t: 0, v: 1 }], duration: 0 }]);
+    sender.dispose();
+  });
+
   test("sends nothing while idle", async () => {
     const { send } = setup();
     await vi.advanceTimersByTimeAsync(5_000);

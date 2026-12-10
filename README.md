@@ -170,7 +170,9 @@ The rules, most important first:
 
 From the `BatchedReplay` class there's no hook: `append` returns the same
 `{ seq, start, end, dropped }` (or null), so do your mirroring on the next line
-of your mutation.
+of your mutation. `getStoredSamples(args, result)` gives you the samples it
+stored, with their stored times (a batch that arrives well behind is squeezed
+to catch up, so its times can differ from what was sent).
 
 ## Send
 

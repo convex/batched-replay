@@ -95,6 +95,7 @@ export class Sender<V> {
     if (!this.trailing) return;
     this.buffer.push(this.trailing);
     this.trailing = null;
+    if (this.buffer.length > MAX_BUFFERED) this.buffer.shift();
   }
 
   private windowStart() {
@@ -123,7 +124,7 @@ export class Sender<V> {
     const sent = this.buffer;
     this.buffer = [];
     const start = sent[0].at;
-    const duration = now - start;
+    const duration = Math.max(0, now - start);
     // Keep times in order and inside the window, whatever the clock did.
     let last = 0;
     const samples = sent.map(({ at, v }) => {

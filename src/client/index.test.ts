@@ -204,6 +204,26 @@ describe("onAppend", () => {
     ]);
   });
 
+  test("gets the sample times a squeezed batch was stored with", async () => {
+    vi.useFakeTimers({ now: T0 });
+    const t = createTest();
+    // Six batches at the same instant: the last is 1,250 ms behind, so it's
+    // squeezed into half its length.
+    for (let i = 0; i < 6; i++) {
+      await t.mutation(api.hooked.append, {
+        room: "r",
+        stream: "a",
+        samples: [
+          { t: 0, v: { k: "down" } },
+          { t: 250, v: { k: "up" } },
+        ],
+        duration: 250,
+      });
+    }
+    const last = (await mirrored(t)).at(-1);
+    expect(last).toMatchObject({ seq: 5, times: [T0 + 1_000, T0 + 1_125] });
+  });
+
   test("leaves out samples captured before a clear", async () => {
     vi.useFakeTimers({ now: T0 });
     const t = createTest();

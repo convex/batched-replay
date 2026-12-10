@@ -42,7 +42,7 @@ batches: defineTable({
   stream: v.string(),
   seq: v.number(),                 // per stream, 0, 1, 2...
   start: v.number(),               // server ms, timeline start of this batch
-  end: v.number(),                 // server ms, start + duration
+  end: v.number(),                 // server ms, start + duration (less if squeezed)
   samples: v.array(v.object({ t: v.number(), v: v.any() })),
   expiresAt: v.optional(v.number()), // undefined = keep forever
 })
@@ -59,7 +59,8 @@ streams: defineTable({
   .index("by_room", ["room", "stream"])
   .index("by_room_lastEnd", ["room", "lastEnd"]),
 
-rooms: defineTable({ room: v.string(), epoch: v.number() })  // bumped by clear
+rooms: defineTable({ room: v.string(), epoch: v.number(),  // epoch bumped by clear
+  clearedAt: v.optional(v.number()) })  // when the whole room was last cleared
   .index("by_room", ["room"]),
 ```
 
@@ -84,9 +85,17 @@ Modules named after what they deal with: `batches.ts`, `streams.ts`, plus
   - `start = now - duration`. If a previous batch exists and `start < prev.end`,
     clamp `start = prev.end` so a stream's timeline never overlaps or goes
     backwards (this absorbs network jitter). If clamping would put `start` more
-    than 1,000 ms after `now - duration`, re-anchor to `now - duration` instead
-    (a one-off latency spike shouldn't push the stream into the future forever).
-    `end = start + duration`.
+    than 1,000 ms after `now - duration`, the batch still starts at `prev.end`
+    but is squeezed to `max(duration / 2, now - start)`, its sample times scaled
+    to match, so the stream plays up to 2x fast until it catches up (a one-off
+    latency spike shouldn't push the stream behind forever). Otherwise
+    `end = start + duration`. (Until 2026-12-08 it re-anchored to
+    `now - duration`, which put the batch before the one ahead of it: replays
+    then dropped or reordered that stretch.)
+  - Drop the leading samples captured before the room's `clearedAt`, judged by
+    capture time (`now - duration + t`), not where the batch was placed. A batch
+    shifted later still loses what was drawn before the clear. `onAppend` gets
+    the stored samples, squeezed times included.
   - `seq = prev ? prev.seq + 1 : 0`.
     `expiresAt = retentionMs === undefined ? undefined : end + retentionMs`.
   - Upsert the `streams` doc: insert on first batch, otherwise patch `lastEnd`
@@ -252,10 +261,10 @@ same example app.
 
 ## Tests
 
-- Component (convex-test): `seq` increments; `start/end` clamping and the 1 s
-  re-anchor; validation errors; `latest` ordering and `count`; `streams` touch
-  throttling (no patch within 5 s); `history` order and paging without skipping
-  equal `start`s; `expiresAt` cleanup and `clear` in chunks.
+- Component (convex-test): `seq` increments; `start/end` clamping and the
+  catch-up squeeze past 1 s; validation errors; `latest` ordering and `count`;
+  `streams` touch throttling (no patch within 5 s); `history` order and paging
+  without skipping equal `start`s; `expiresAt` cleanup and `clear` in chunks.
 - Sender (fake timers): windows, single-flight, failure retry, `sampleMs`
   thinning keeps trailing samples and never drops discrete events.
 - Player (injected clock): placement in server time, ordered `onSample`, dedupe

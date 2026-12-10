@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ConvexError } from "convex/values";
 import { api } from "./_generated/api.js";
 import { initConvexTest } from "./setup.test.js";
+import { placeSamples } from "./shared.js";
 
 const T0 = 1_000_000;
 const sample = (t: number) => ({ t, v: { x: t } });
@@ -72,6 +73,47 @@ describe("batches.append", () => {
     ).toBeNull();
   });
 
+  test("drops by capture time when a batch is shifted later", async () => {
+    const t = initConvexTest();
+    vi.setSystemTime(T0 + 1_000);
+    await t.mutation(api.streams.clear, { room: "r" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    vi.setSystemTime(T0 + 1_010);
+    await append(t, { duration: 10 }); // timeline ends at T0 + 1010
+    // Captured T0 + 820 to T0 + 1020, but placed after the batch above.
+    vi.setSystemTime(T0 + 1_020);
+    const kept = await t.mutation(api.batches.append, {
+      room: "r",
+      stream: "a",
+      samples: [sample(0), sample(50), sample(150), sample(200)],
+      duration: 200,
+    });
+    expect(kept).toMatchObject({ start: T0 + 1_010, dropped: 3 });
+  });
+
+  test("stores an unsqueezed batch's sample times as sent", async () => {
+    const t = initConvexTest();
+    // performance.now() durations aren't whole numbers, and end - start
+    // rounds at server-ms sizes.
+    vi.setSystemTime(1_765_000_000_000);
+    const samples = [
+      { t: 0, v: 0 },
+      { t: 100.3, v: 1 },
+      { t: 250.1, v: 2 },
+    ];
+    await t.mutation(api.batches.append, {
+      room: "r",
+      stream: "a",
+      samples,
+      duration: 250.1,
+    });
+    const [batch] = await t.query(api.batches.latest, {
+      room: "r",
+      stream: "a",
+    });
+    expect(batch.samples).toEqual(samples);
+  });
+
   test("seq increments per stream", async () => {
     const t = initConvexTest();
     expect((await append(t)).seq).toBe(0);
@@ -99,21 +141,29 @@ describe("batches.append", () => {
     expect(second.end).toBe(T0 + 250);
   });
 
-  test("re-anchors when clamping would push start more than 1s ahead", async () => {
+  test("plays up to 2x fast instead of falling more than 1s behind", async () => {
     const t = initConvexTest();
     // Five batches at the same instant each get clamped 250 ms further ahead.
-    const starts = [];
-    for (let i = 0; i < 6; i++) starts.push((await append(t)).start);
-    expect(starts).toEqual([
-      T0 - 250,
-      T0,
-      T0 + 250,
-      T0 + 500,
-      T0 + 750,
-      // Clamping would make this T0 + 1000, which is 1250 ms ahead of
-      // now - duration, so it re-anchors instead.
-      T0 - 250,
+    const placed = [];
+    for (let i = 0; i < 6; i++) {
+      const { start, end } = await append(t);
+      placed.push([start - T0, end - T0]);
+    }
+    expect(placed).toEqual([
+      [-250, 0],
+      [0, 250],
+      [250, 500],
+      [500, 750],
+      [750, 1000],
+      // 1,250 ms behind now - duration: it still follows on (never earlier
+      // than the last batch), squeezed into half its length.
+      [1000, 1125],
     ]);
+    const [last] = await t.query(api.batches.latest, {
+      room: "r",
+      stream: "a",
+    });
+    expect(last.samples).toEqual([sample(0), { t: 125, v: { x: 250 } }]);
   });
 
   test("rejects bad input", async () => {
@@ -267,5 +317,13 @@ describe("batches.latest", () => {
       stream: "b",
     });
     expect(batches.map((b) => b.stream)).toEqual(["b"]);
+  });
+});
+
+describe("placeSamples", () => {
+  test("a squeezed batch's last sample never lands past its end", () => {
+    // 4088 / 7680 rounds up, so 7680 * scale would be a hair over 4088.
+    const [last] = placeSamples([{ t: 7680, v: 0 }], 7680, 0, 4088);
+    expect(last.t).toBeLessThanOrEqual(4088);
   });
 });
