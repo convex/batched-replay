@@ -37,10 +37,23 @@ describe("batches.append", () => {
   test("drops samples captured before the room was cleared", async () => {
     const t = initConvexTest();
     await append(t);
-    // Clear at T0 + 1000, then a batch covering T0 + 900..1100 arrives.
+    // Clear at T0 + 1000.
     vi.setSystemTime(T0 + 1_000);
     await t.mutation(api.streams.clear, { room: "r" });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // A batch captured entirely before the clear is dropped altogether.
+    vi.setSystemTime(T0 + 1_050);
+    expect(
+      await t.mutation(api.batches.append, {
+        room: "r",
+        stream: "b",
+        samples: [sample(0), sample(40)],
+        duration: 100,
+      }),
+    ).toBeNull();
+
+    // A batch spanning the clear keeps only samples captured after it.
     vi.setSystemTime(T0 + 1_100);
     const kept = await t.mutation(api.batches.append, {
       room: "r",
@@ -60,17 +73,6 @@ describe("batches.append", () => {
       stream: "a",
     });
     expect(batch.samples.map((s) => s.t)).toEqual([150, 200]);
-
-    // A batch captured entirely before the clear is dropped altogether.
-    vi.setSystemTime(T0 + 1_050);
-    expect(
-      await t.mutation(api.batches.append, {
-        room: "r",
-        stream: "b",
-        samples: [sample(0), sample(40)],
-        duration: 100,
-      }),
-    ).toBeNull();
   });
 
   test("drops by capture time when a batch is shifted later", async () => {
